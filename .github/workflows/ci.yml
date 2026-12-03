@@ -7,13 +7,29 @@ permissions:
 
 env:
   APP_SECRET: "test-app-secret-not-for-production"
-  DATABASE_URL: "postgresql://user:pass@localhost:5432/dummy"
-  SKIP_DB_CHECK: 1
+  DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/umami_test"
+  BUILD_GEO: "1"
+  DISABLE_TELEMETRY: "1"
+  TZ: "UTC"
 
 jobs:
   build:
-    if: github.repository == 'umami-software/umami'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: umami_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d umami_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -28,12 +44,23 @@ jobs:
         with:
           node-version: 22
           cache: "pnpm"
-      - run: pnpm install
+      - run: pnpm install --frozen-lockfile
       - run: pnpm lint:i18n
       - run: pnpm openapi:generate
       - run: pnpm openapi:check --explicit
       - run: pnpm check:api:client
+      - run: pnpm check:tracker
       - run: pnpm build:packages
+      - run: pnpm --filter "./packages/**" -r typecheck
       - run: pnpm test
       - run: pnpm test:packages
+      - run: pnpm exec tsc --noEmit
       - run: pnpm build
+      - name: Verify BUILD_GEO=1 GeoIP regression
+        env:
+          VERCEL: "1"
+          BUILD_GEO: "1"
+        run: |
+          rm -rf geo
+          pnpm build:geo
+          node --input-type=module -e "import fs from 'node:fs'; import maxmind from 'maxmind'; const cityPath = 'geo/GeoLite2-City.mmdb'; if (!fs.existsSync(cityPath) || fs.statSync(cityPath).size === 0) throw new Error('GeoLite2-City.mmdb missing or empty'); const reader = await maxmind.open(cityPath); const res = reader.get('8.8.8.8'); if (!res?.country?.iso_code && !res?.registered_country?.iso_code) throw new Error('GeoLite2-City lookup failed');"
